@@ -1,0 +1,76 @@
+<templates xml:space="preserve">
+    <t t-name="spx_operator_audit.Badge">
+        <div t-if="status.configured" class="d-flex align-items-center">
+            <button class="btn btn-link text-reset text-nowrap" t-on-click="() => this.audit.choose()"
+                    t-att-title="status.operator ? 'Switch operator' : 'Choose staff operator'" aria-label="Choose or switch staff operator">
+                <i class="fa fa-user-circle-o me-1"/><span class="d-none d-md-inline" t-esc="status.operator || 'Staff Operator'"/>
+            </button>
+        </div>
+    </t>
+    <t t-name="spx_operator_audit.Identify">
+        <Dialog title="'Staff Operator'" size="'sm'">
+            <form id="spx_operator_identify" t-on-submit.prevent="identify">
+                <p t-if="props.retry">Enter your PIN, then repeat the change you were making.</p>
+                <label class="form-label" for="spx_operator_name">Operator</label>
+                <select class="form-select mb-3" id="spx_operator_name" t-model="data.selected" required="required">
+                    <option value="">Choose your name</option>
+                    <option t-foreach="status.operators" t-as="op" t-key="op.id" t-att-value="op.id" t-esc="op.name"/>
+                </select>
+                <label class="form-label" for="spx_operator_pin">Personal PIN</label>
+                <input id="spx_operator_pin" class="form-control" type="password" inputmode="numeric" autocomplete="off" minlength="6" maxlength="12" pattern="[0-9]{6,12}" required="required" t-model="data.pin"/>
+                <p t-if="data.error" role="alert" class="text-danger mt-2 mb-0" t-esc="data.error"/>
+            </form>
+            <t t-set-slot="footer">
+                <button form="spx_operator_identify" type="submit" class="btn btn-primary" t-att-disabled="data.busy">Sign in as operator</button>
+                <button class="btn btn-secondary" t-on-click="props.close">Close</button>
+            </t>
+        </Dialog>
+    </t>
+    <t t-name="spx_operator_audit.Setup">
+        <div class="o_action h-100 overflow-auto"><div class="container py-4 px-3" style="max-width: 740px;">
+            <h1 class="h3 mb-3">Staff Operators</h1>
+            <t t-if="!status.configured">
+                <p>Set the owner PIN for this Odoo account. You’ll use it to add staff, reset their PINs and turn on the PIN requirement.</p>
+                <form class="card card-body gap-2" t-on-submit.prevent="() => this.run('setup')">
+                    <label for="spx_owner">Owner PIN</label><input class="form-control" id="spx_owner" type="password" inputmode="numeric" autocomplete="new-password" pattern="[0-9]{6,12}" placeholder="6 to 12 digits" required="required" t-model="data.owner"/>
+                    <label for="spx_confirm">Confirm owner PIN</label><input class="form-control" id="spx_confirm" type="password" inputmode="numeric" autocomplete="new-password" pattern="[0-9]{6,12}" required="required" t-model="data.confirm"/>
+                    <div><button class="btn btn-primary mt-2" t-att-disabled="data.busy">Set owner PIN</button></div>
+                </form>
+                <button type="button" class="btn btn-secondary mt-3" t-att-disabled="data.busy" t-on-click="() => this.run('check')">Run installation check</button>
+            </t>
+            <t t-else="">
+                <p t-if="status.enabled">A verified operator is required before the first tracked change in each browser session.</p>
+                <p t-else="">Trial mode. You can sign in as an operator on this browser while other staff continue working.</p>
+                <div class="d-flex flex-wrap gap-2 mb-3">
+                    <button class="btn btn-secondary" t-if="status.operators.length" t-on-click="() => this.audit.choose()" t-esc="status.operator ? 'Switch operator' : 'Choose operator'"/>
+                    <button class="btn btn-secondary" t-if="status.trial" t-on-click="() => this.run('end_trial')">End browser trial</button>
+                </div>
+                <form class="card card-body gap-2" t-on-submit.prevent="() => this.run(data.action)">
+                    <label for="spx_action">Manage operators</label>
+                    <select id="spx_action" class="form-select mb-2" t-model="data.action">
+                        <option value="add">Add operator</option><option value="list">Show all operators</option>
+                        <option value="reset">Reset an operator PIN</option><option value="archive">Deactivate operator</option>
+                        <option value="restore">Reactivate operator</option><option value="owner_pin">Change owner PIN</option>
+                        <option t-if="!status.enabled" value="enable">Require PIN for this Odoo account</option>
+                        <option t-if="status.enabled" value="pause">Pause account-wide PIN requirement</option>
+                    </select>
+                    <t t-if="data.action === 'add'"><label for="spx_staff_name">Staff name</label>
+                        <input id="spx_staff_name" class="form-control" maxlength="100" required="required" t-model="data.name"/></t>
+                    <t t-if="['reset','archive','restore'].includes(data.action)"><label for="spx_target">Operator</label>
+                        <select id="spx_target" class="form-select" t-model="data.selected" required="required">
+                            <option value="">Choose an operator</option>
+                            <option t-foreach="data.staff.length ? data.staff : status.operators" t-as="op" t-key="op.id" t-att-value="op.id" t-esc="op.name + (op.active === false ? ' (inactive)' : '')"/>
+                        </select><small t-if="data.action === 'restore'">Use Show all operators to load inactive names.</small></t>
+                    <t t-if="['add','reset','owner_pin'].includes(data.action)"><label for="spx_new">New PIN</label>
+                        <input id="spx_new" type="password" class="form-control" inputmode="numeric" autocomplete="new-password" pattern="[0-9]{6,12}" placeholder="6 to 12 digits" required="required" t-model="data.pin"/></t>
+                    <label for="spx_owner_authorize">Current owner PIN</label><input id="spx_owner_authorize" type="password" class="form-control" inputmode="numeric" autocomplete="off" pattern="[0-9]{6,12}" required="required" t-model="data.owner"/>
+                    <div><button class="btn btn-primary mt-2" t-att-disabled="data.busy">Apply</button></div>
+                </form>
+                <ul class="list-group mt-3" t-if="data.staff.length"><li class="list-group-item d-flex justify-content-between" t-foreach="data.staff" t-as="op" t-key="op.id">
+                    <span t-esc="op.name"/><span t-esc="op.active ? 'Active' : 'Inactive'"/></li></ul>
+            </t>
+            <p class="alert alert-danger mt-3" role="alert" t-if="data.error" t-esc="data.error"/>
+            <p class="alert alert-success mt-3" role="status" t-if="data.notice" t-esc="data.notice"/>
+        </div></div>
+    </t>
+</templates>

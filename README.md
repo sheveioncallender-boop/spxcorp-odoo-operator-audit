@@ -5,7 +5,7 @@ Identify the person working through a shared internal Odoo account. Staff use th
 ## Set up the shared account
 
 1. Add this repository to the instance's add-ons path. Update the Apps list and activate **Spxcorp Operator Audit**. The technical name is `spx_operator_audit`. It depends on the standard Web module.
-2. Sign in to the shared account with Settings access and open **Operator Audit → Staff Operators**. Before setting the owner PIN, **Run installation check** verifies two temporary identities against real Odoo contact tags in a transaction that rolls back.
+2. Sign in to the shared account with Settings access and open **Operator Audit → Staff Operators**. Before setting the owner PIN, **Run installation check** verifies two temporary identities against real Odoo contact tags and a temporary system parameter in a transaction that rolls back.
 3. Set a private **owner PIN** of 6 to 12 digits. The first Settings administrator to perform setup for this Odoo account establishes its owner PIN. Keep it in the owner's password manager.
 4. Choose **Add operator**, enter the person's name, assign a personal PIN and authorize the change with the owner PIN. Repeat for each person.
 5. To test on one browser, select **Choose operator**. Other sessions continue as usual. **End browser trial** releases that test session.
@@ -17,17 +17,21 @@ The top bar displays the active operator. Select it to hand over a shared device
 
 **Operator Audit → Activity Log** shows the time, operator, Odoo account, action and record. Open an entry for the record ID, submitted field names and relevant workflow state. Filter by staff actions or automated activity. Native Created by and Last Updated by continue to identify the Odoo account.
 
-## What gets recorded
+## Back-office coverage
 
-| Area | Covered activity |
+The same audit hooks apply to persistent ORM models throughout the Odoo back office. Installing another app or creating a Studio model automatically brings its ordinary record changes into scope. No per-app model list is required.
+
+| Area | Examples in the activity log |
 | --- | --- |
-| Sales and purchasing | Orders and lines, including confirmations |
-| Warehouse and manufacturing | Transfers and validations, moves, move lines, quants, lots, scraps, locations, reordering rules, manufacturing orders, bills of materials and work orders |
-| Accounting | Journal entries, invoices, bills, lines, payments, bank statements and reconciliation records |
-| Contacts and catalog | Contacts and tags, products, variants, categories, price lists, price rules and vendor prices |
-| Other operations | POS records, CRM leads, projects, tasks, helpdesk tickets and repair orders |
+| Inventory and Manufacturing | Transfer validations, quantities, lots, bills of materials and production orders |
+| Sales, Purchase and Accounting | Order confirmations, invoices, journal entries, payments and reconciliations |
+| Contacts, CRM, Projects and other apps | Record creation, edits, archival, deletion and actions invoked through form buttons |
+| Settings and administration | Applied settings, company records, users, access rules and configuration changes made through the ORM |
+| Studio and third-party apps | Creates, updates and deletes on their persistent models, plus standard Odoo object-button actions |
 
-Changes made through Odoo's ORM on the listed models are recorded in the same transaction as the change. A failed or rolled-back change also rolls back its audit entries. The complete model list is `TRACKED` in `spx_operator_audit/models/activity.py`. Page views, direct SQL, historical changes, technical settings and unlisted models are outside the log. Stored field values are limited to the document label and workflow state. The log also retains operator or cashier names where available.
+Activity entries commit in the same database transaction as the business change. A rollback also rolls back its entries. An object-button entry says which method was invoked. The corresponding record changes show its effect. A transfer is labelled validated when Odoo sets its completion date on a completed transfer.
+
+Field names, record references and selected workflow states are logged. Technical and credential records use a model label and ID. Free-form field contents, PINs, connection strings and binary attachments are excluded from the event payload. Native sign-in, background presence, page views and unsaved wizard fields are outside the log. Work completed before installation, direct SQL outside ORM hooks and external actions outside Odoo cannot be reconstructed.
 
 Integration traffic has its own source. The recognized WooCommerce order bridge is labelled **WooCommerce integration**. Background jobs and external APIs have separate labels. Native POS synchronization uses **Point of Sale** and, where available, the native cashier on the order. A signed-in back-office operator is never assigned to an offline POS sale. Browser-based API clients using the same web session and dataset methods as staff follow the same PIN requirement.
 
@@ -41,4 +45,4 @@ Pausing enforcement releases staff sessions and preserves history. Uninstalling 
 
 ## Regression tests
 
-Run on a disposable Odoo 19 database with HTTP enabled. Use `odoo-bin -d TEST_DATABASE -i spx_operator_audit --test-tags /spx_operator_audit --stop-after-init`. The suite covers separate sessions, operator switching, PIN revocation, rejected writes, owner controls, integration classification and transaction rollback.
+Run on a disposable Odoo 19 database with HTTP enabled. Use `odoo-bin -d TEST_DATABASE -i spx_operator_audit --test-tags /spx_operator_audit --stop-after-init`. The suite covers separate sessions, operator switching, PIN revocation, rejected writes, owner controls, integration classification, Settings, form buttons, newly defined custom models and transaction rollback.
