@@ -10,19 +10,24 @@
     <t t-name="spx_operator_audit.Identify">
         <Dialog title="'Staff Operator'" size="'sm'">
             <form id="spx_operator_identify" t-on-submit.prevent="identify">
-                <p t-if="props.retry">Enter your PIN, then repeat the change you were making.</p>
+                <p t-if="props.reason === 'login'">Choose your name and enter your PIN. Odoo will record your work under that name.</p>
+                <p t-if="props.reason === 'retry'">Enter your PIN, then repeat the change you were making.</p>
                 <label class="form-label" for="spx_operator_name">Operator</label>
-                <select class="form-select mb-3" id="spx_operator_name" t-model="data.selected" required="required">
+                <select class="form-select mb-3" id="spx_operator_name" t-model="data.selected" t-on-change="focusPin" required="required">
                     <option value="">Choose your name</option>
                     <option t-foreach="status.operators" t-as="op" t-key="op.id" t-att-value="op.id" t-esc="op.name"/>
                 </select>
                 <label class="form-label" for="spx_operator_pin">Personal PIN</label>
-                <input id="spx_operator_pin" class="form-control" type="password" inputmode="numeric" autocomplete="off" minlength="6" maxlength="12" pattern="[0-9]{6,12}" required="required" t-model="data.pin"/>
+                <input id="spx_operator_pin" t-ref="pin" class="form-control" type="password" inputmode="numeric" autocomplete="off" minlength="6" maxlength="12" pattern="[0-9]{6,12}" required="required" t-model="data.pin"/>
                 <p t-if="data.error" role="alert" class="text-danger mt-2 mb-0" t-esc="data.error"/>
             </form>
             <t t-set-slot="footer">
                 <button form="spx_operator_identify" type="submit" class="btn btn-primary" t-att-disabled="data.busy">Sign in as operator</button>
-                <button class="btn btn-secondary" t-on-click="props.close">Close</button>
+                <button class="btn btn-secondary" t-on-click="props.close">
+                    <t t-if="props.reason !== 'login'">Close</t>
+                    <t t-elif="status.enabled || status.trial">Browse only</t>
+                    <t t-else="">Continue without an operator</t>
+                </button>
             </t>
         </Dialog>
     </t>
@@ -39,8 +44,8 @@
                 <button type="button" class="btn btn-secondary mt-3" t-att-disabled="data.busy" t-on-click="() => this.run('check')">Run installation check</button>
             </t>
             <t t-else="">
-                <p t-if="status.enabled">A verified operator is required before the first tracked change in each browser session.</p>
-                <p t-else="">Trial mode. You can sign in as an operator on this browser while other staff continue working.</p>
+                <p t-if="status.enabled">Staff choose their name after each Odoo login and enter their PIN before making changes.</p>
+                <p t-else="">Trial mode. Staff see the operator picker after login. They can continue without a PIN until you require one for this account.</p>
                 <div class="d-flex flex-wrap gap-2 mb-3">
                     <button class="btn btn-secondary" t-if="status.operators.length" t-on-click="() => this.audit.choose()" t-esc="status.operator ? 'Switch operator' : 'Choose operator'"/>
                     <button class="btn btn-secondary" t-if="status.trial" t-on-click="() => this.run('end_trial')">End browser trial</button>

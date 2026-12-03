@@ -1,6 +1,6 @@
 /** @odoo-module **/
 
-import { Component, onWillStart, reactive, useState } from "@odoo/owl";
+import { Component, onWillStart, reactive, useRef, useState } from "@odoo/owl";
 import { Dialog } from "@web/core/dialog/dialog";
 import { _t } from "@web/core/l10n/translation";
 import { rpc } from "@web/core/network/rpc";
@@ -19,11 +19,16 @@ function errorMessage(error) {
 class IdentifyDialog extends Component {
     static template = "spx_operator_audit.Identify";
     static components = { Dialog };
-    static props = { close: Function, audit: Object, retry: Boolean };
+    static props = { close: Function, audit: Object, reason: String };
 
     setup() {
         this.data = useState({ selected: "", pin: "", error: "", busy: false });
         this.status = useState(this.props.audit.status);
+        this.pinInput = useRef("pin");
+    }
+
+    focusPin() {
+        this.pinInput.el?.focus();
     }
 
     async identify() {
@@ -37,10 +42,10 @@ class IdentifyDialog extends Component {
             this.data.pin = "";
             if (result.error) {
                 this.data.error = result.error;
+                this.focusPin();
                 return;
             }
             this.props.audit.update(result);
-            this.props.close();
         } catch (error) {
             this.data.error = errorMessage(error);
         } finally {
@@ -54,36 +59,74 @@ const auditService = {
     start(env, { dialog, notification }) {
         const status = reactive({ configured: !!session.spx_operator_configured, operator: false, operators: [], trial: false, enabled: false });
         const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("spx_operator_" + session.db + "_" + session.uid) : null;
-        let open = false;
+        let switching = false;
+        let closePicker = null;
+        let pickerReason = null;
+        let checkLogin = false;
         let version = 0;
+
+        function showPicker(reason) {
+            if (closePicker) {
+                return;
+            }
+            pickerReason = reason;
+            closePicker = dialog.add(IdentifyDialog, { audit, reason }, {
+                onClose: () => {
+                    closePicker = null;
+                    pickerReason = null;
+                    if (reason === "login" && !status.operator && status.prompt_on_login) {
+                        status.prompt_on_login = false;
+                        mutate("dismiss_prompt").then(() => channel?.postMessage("changed")).catch(() => {});
+                    }
+                },
+            });
+        }
+
+        function applyState(result) {
+            Object.assign(status, result);
+            if (closePicker && (status.operator || (pickerReason === "login" && !status.prompt_on_login))) {
+                closePicker();
+            }
+            if (checkLogin) {
+                checkLogin = false;
+                if (status.prompt_on_login && !switching) {
+                    showPicker("login");
+                }
+            }
+        }
+
         const audit = {
             status,
             update(result) {
                 version++;
-                Object.assign(status, result);
+                applyState(result);
                 channel?.postMessage("changed");
             },
             async refresh() {
                 const current = ++version;
                 const result = await rpc("/spx_operator/state");
                 if (current === version) {
-                    Object.assign(status, result);
+                    applyState(result);
                 }
             },
             async choose(retry = false) {
-                if (open) {
+                if (closePicker || switching) {
                     return;
                 }
-                open = true;
+                switching = true;
                 try {
                     await audit.refresh();
+                    if (!status.operators.length || (retry && status.operator)) {
+                        return;
+                    }
                     if (status.operator) {
                         audit.update(await mutate("lock"));
                     }
-                    dialog.add(IdentifyDialog, { audit, retry }, { onClose: () => { open = false; } });
+                    showPicker(retry ? "retry" : "switch");
                 } catch (error) {
-                    open = false;
                     notification.add(errorMessage(error), { type: "danger" });
+                } finally {
+                    switching = false;
                 }
             },
         };
@@ -94,9 +137,12 @@ const auditService = {
                 reload();
             }
         });
-        if (status.configured) {
-            reload();
-        }
+        env.bus.addEventListener("WEB_CLIENT_READY", () => {
+            if (status.configured) {
+                checkLogin = true;
+                reload();
+            }
+        }, { once: true });
         return audit;
     },
 };

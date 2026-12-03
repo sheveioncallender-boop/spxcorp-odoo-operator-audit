@@ -5,7 +5,7 @@ from odoo.exceptions import AccessError, ValidationError
 from odoo.http import request
 
 from ..models.activity import OperatorRequired
-from ..models.identity import hash_pin
+from ..models.identity import hash_pin, session_digest
 
 
 class TrialComplete(Exception):
@@ -30,18 +30,31 @@ class OperatorController(http.Controller):
     def _state(self):
         account = self._account()
         if not account:
-            return {"configured": False, "enabled": False, "trial": False, "operator": False, "operators": []}
+            return {"configured": False, "enabled": False, "trial": False, "operator": False,
+                    "operators": [], "prompt_on_login": False}
         binding = account._binding(request.session.sid)
         selected = binding.operator_id
+        operators = account._operators()
         return {
             "configured": True, "enabled": account.enabled, "trial": bool(binding) and not account.enabled,
             "operator": selected.name if selected.active else False,
-            "operators": [{"id": op.id, "name": op.name} for op in account._operators()],
+            "operators": [{"id": op.id, "name": op.name} for op in operators],
+            "prompt_on_login": bool(operators and not selected.active and
+                request.session.get("spx_operator_prompt_seen") != session_digest(request.session.sid)),
         }
 
     @http.route("/spx_operator/state", type="jsonrpc", auth="user", methods=["POST"], readonly=True)
     def state(self):
         return self._state()
+
+    @http.route("/spx_operator/dismiss_prompt", type="jsonrpc", auth="user", methods=["POST"])
+    def dismiss_prompt(self, csrf_token=None):
+        self._csrf(csrf_token)
+        self._account()
+        # Only remember the display preference for this native login. It confers
+        # no operator identity or permission to make a tracked change.
+        request.session["spx_operator_prompt_seen"] = session_digest(request.session.sid)
+        return True
 
     @http.route("/spx_operator/identify", type="jsonrpc", auth="user", methods=["POST"])
     def identify(self, operator_id, pin, csrf_token=None):

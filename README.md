@@ -8,12 +8,12 @@ Identify the person working through a shared internal Odoo account. Staff use th
 2. Sign in to the shared account with Settings access and open **Operator Audit → Staff Operators**. Before setting the owner PIN, **Run installation check** verifies two temporary identities against real Odoo contact tags and a temporary system parameter in a transaction that rolls back.
 3. Set a private **owner PIN** of 6 to 12 digits. The first Settings administrator to perform setup for this Odoo account establishes its owner PIN. Keep it in the owner's password manager.
 4. Choose **Add operator**, enter the person's name, assign a personal PIN and authorize the change with the owner PIN. Repeat for each person.
-5. To test on one browser, select **Choose operator**. Other sessions continue as usual. **End browser trial** releases that test session.
+5. Once an operator exists, each fresh sign-in to the shared account opens a **Staff Operator** dropdown in the Odoo back office. Select your name, enter your personal PIN and choose **Sign in as operator**. In trial mode staff can also continue without an operator. **End browser trial** releases an enrolled test session.
 6. Once staff have their PINs, choose **Require PIN for this Odoo account** and enter the owner PIN. Existing and new browser sessions must identify an operator before their next tracked change. Staff can browse without selecting a name.
 
 ## During a shift
 
-The top bar displays the active operator. Select it to hand over a shared device. Opening the switch locks the previous identity immediately. After signing in, retry a change that prompted for a PIN. Browser tabs sharing the same Odoo session share one operator. Different browsers and devices can work simultaneously under different names. Logging out of Odoo ends the association with that browser login.
+The top bar displays the active operator. Select it to hand over a shared device. Opening the switch locks the previous identity immediately. After signing in, retry a change that prompted for a PIN. Browser tabs sharing the same Odoo session share one operator. Switching apps or refreshing a page keeps that operator. Different browsers and devices can work simultaneously under different names. Logging out of Odoo ends the association. Signing back in asks for a name and PIN again. When the account-wide PIN requirement is enabled, **Browse only** allows reading and a tracked write still requires a verified operator.
 
 **Operator Audit → Activity Log** shows the time, operator, Odoo account, action and record. Open an entry for the record ID, submitted field names and relevant workflow state. Filter by staff actions or automated activity. Native Created by and Last Updated by continue to identify the Odoo account.
 

@@ -1,6 +1,8 @@
 import re
 from types import SimpleNamespace
 
+from lxml import html
+
 from odoo import fields
 from odoo.addons.mail.tools.discuss import Store
 from odoo.exceptions import AccessError
@@ -247,3 +249,71 @@ class TestOperatorAudit(HttpCase):
                              "record_id": msg.id, "record_name": "History test", "user_id": admin.id,
                              "operator_name": operator})
         self.assertEqual(messages.mapped("spx_operator_name"), ["Previous shift", False, False, False, False])
+
+    def test_10_native_login_prompts_again_after_logout(self):
+        admin = self.env.ref("base.user_admin")
+        admin.password = "shared-login-test-only"
+        a, b = self._configure()
+        self.assertTrue(self._operator("state")["prompt_on_login"])
+        self.assertTrue(self._operator("dismiss_prompt"))
+        self.assertFalse(self._operator("state")["prompt_on_login"])
+        self._operator("identify", operator_id=a, pin="87654321")
+        self.assertFalse(self._operator("state")["prompt_on_login"])
+        self._operator("manage", action="enable", owner_pin="65432109")
+
+        self.url_open("/web/session/logout", allow_redirects=False)
+        login = html.fromstring(self.url_open("/web/login").text)
+        token = login.xpath("//input[@name='csrf_token']/@value")[0]
+        response = self.url_open("/web/login", data={
+            "login": admin.login, "password": "shared-login-test-only", "csrf_token": token,
+        }, allow_redirects=False)
+        self.assertIn(response.status_code, (302, 303))
+        self.csrf = re.search(r'csrf_token:\s*"([^"]+)"', self.url_open("/odoo").text).group(1)
+        state = self._operator("state")
+        self.assertTrue(state["prompt_on_login"])
+        self.assertFalse(state["operator"])
+        self.assertEqual({op["id"] for op in state["operators"]}, {a, b})
+        self._operator("dismiss_prompt")
+        self.assertIn("error", self._record("create", [[{"name": "Read-only session"}]]))
+        identified = self._operator("identify", operator_id=b, pin="12345678")
+        self.assertEqual(identified["operator"], "Operator B")
+        self.assertFalse(identified["prompt_on_login"])
+        self.url_open("/odoo")
+        self.assertEqual(self._operator("state")["operator"], "Operator B")
+
+    def test_11_login_picker_on_desktop_and_phone(self):
+        self._configure()
+        for size in ("1280x800", "390x844"):
+            with self.subTest(viewport=size):
+                if size == "390x844":
+                    self._use(self._browser())
+                    self._operator("manage", action="enable", owner_pin="65432109")
+                self.browser_size = size
+                self.browser_js("/odoo", """
+                    const form = document.getElementById('spx_operator_identify');
+                    const select = form.querySelector('select');
+                    const pin = form.querySelector('input');
+                    if (select.value || !form.textContent.includes('Choose your name')) {
+                        throw Error('The login picker must require an explicit name selection');
+                    }
+                    const bounds = form.getBoundingClientRect();
+                    if (bounds.left < 0 || bounds.right > window.innerWidth + 1) {
+                        throw Error('The operator form exceeds the viewport');
+                    }
+                    select.value = [...select.options].find(op => op.text === 'Operator B').value;
+                    select.dispatchEvent(new Event('change', { bubbles: true }));
+                    if (document.activeElement !== pin || pin.type !== 'password' || pin.inputMode !== 'numeric') {
+                        throw Error('Selecting a name should focus the masked numeric PIN field');
+                    }
+                    const done = new MutationObserver(() => {
+                        const badge = document.querySelector('[aria-label="Choose or switch staff operator"]');
+                        if (!form.isConnected && badge?.textContent.includes('Operator B')) {
+                            done.disconnect();
+                            console.log('test successful');
+                        }
+                    });
+                    done.observe(document.body, { subtree: true, childList: true, characterData: true });
+                    pin.value = '12345678';
+                    pin.dispatchEvent(new Event('input', { bubbles: true }));
+                    form.requestSubmit();
+                """, ready="!!document.getElementById('spx_operator_identify')", login="admin")
