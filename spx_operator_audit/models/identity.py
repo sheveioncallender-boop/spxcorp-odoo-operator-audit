@@ -1,12 +1,13 @@
 from datetime import timedelta
 import hashlib
 import re
+import secrets
 
 from passlib.hash import pbkdf2_sha512
 
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, ValidationError
-from odoo.http import STORED_SESSION_BYTES
+from odoo.http import STORED_SESSION_BYTES, request
 from odoo.tools import SQL
 
 
@@ -24,6 +25,14 @@ def hash_pin(value):
 def session_digest(sid):
     # Odoo keeps this part across soft rotation and replaces it on logout/login.
     return hashlib.sha256(sid[:STORED_SESSION_BYTES].encode()).hexdigest()
+
+
+def login_requires_operator(session):
+    return session.get("spx_operator_login") == session_digest(session.sid)
+
+
+def valid_master_password(value):
+    return isinstance(value, str) and 15 <= len(value) <= 128 and bool(value.strip())
 
 
 class Protected(models.AbstractModel):
@@ -61,6 +70,9 @@ class Credential(models.AbstractModel):
     retry_after = fields.Datetime()
 
     def _check_pin(self, pin):
+        return self._check_secret(pin, lambda value: isinstance(value, str) and _PIN.fullmatch(value))
+
+    def _check_secret(self, value, validate):
         self.ensure_one()
         # Serialize attempts across workers. Returning a rejection lets the HTTP
         # transaction commit the failure counter even when the PIN was wrong.
@@ -70,7 +82,7 @@ class Credential(models.AbstractModel):
         now = fields.Datetime.now()
         if self.retry_after and self.retry_after > now:
             return False
-        if isinstance(pin, str) and _PIN.fullmatch(pin) and _HASHER.verify(pin, self.pin_hash):
+        if validate(value) and _HASHER.verify(value, self.pin_hash):
             if self.failures or self.retry_after:
                 self._internal().write({"failures": 0, "retry_after": False})
             return True
@@ -121,7 +133,9 @@ class Account(models.Model):
             raise ValidationError(_("Add an active operator first."))
         self._internal().write({"enabled": enabled})
         if not enabled:
-            self.env["spx.audit.binding"]._internal().search([("account_id", "=", self.id)]).unlink()
+            self.env["spx.audit.binding"]._internal().search([
+                ("account_id", "=", self.id), ("operator_id", "=", False),
+            ]).unlink()
         self._forget_actor()
 
     def _operators(self, include_archived=False):
@@ -154,11 +168,54 @@ class Account(models.Model):
         name = name.strip() if isinstance(name, str) else ""
         if not name or len(name) > 100:
             raise ValidationError(_("Enter a name of 1 to 100 characters."))
+        if name.casefold() == "owner recovery":
+            raise ValidationError(_("Choose a staff name. Owner recovery is reserved for the account owner."))
         if self._operators(True).filtered(lambda op: op.name.casefold() == name.casefold()):
             raise ValidationError(_("An operator with this name already exists."))
         return self.env["spx.audit.operator"]._internal().create({
             "account_id": self.id, "name": name, "pin_hash": hash_pin(pin),
         })
+
+    def _master(self):
+        self.ensure_one()
+        recovery = self.env["spx.audit.recovery"].sudo()
+        # An already-installed system can briefly serve the new code before the
+        # module upgrade creates this model. Existing operator sessions still work.
+        if not self.env["ir.model"]._get_id(recovery._name):
+            return recovery
+        return recovery.search([("account_id", "=", self.id)], limit=1)
+
+    def _in_recovery(self, session):
+        claim = session.get("spx_operator_recovery")
+        if not isinstance(claim, list) or len(claim) != 3 or claim[:2] != [self.id, session_digest(session.sid)]:
+            return False
+        master = self._master()
+        return bool(master and master.generation == claim[2])
+
+    def _start_recovery(self, session, master):
+        self._bind(session.sid, self.env["spx.audit.operator"])
+        session["spx_operator_recovery"] = [self.id, session_digest(session.sid), master.generation]
+
+
+class Recovery(models.Model):
+    _name = "spx.audit.recovery"
+    _inherit = "spx.audit.credential"
+    _description = "Private operator recovery credential"
+    _rec_name = "account_id"
+
+    account_id = fields.Many2one("spx.audit.account", required=True, ondelete="cascade", index=True)
+    generation = fields.Char(required=True, copy=False, groups="base.group_no_one")
+    _unique_account = models.Constraint("UNIQUE(account_id)", "This account already has a master password.")
+
+    def _set_password(self, account, password):
+        if not valid_master_password(password):
+            raise ValidationError(_("Use a master password of 15 to 128 characters."))
+        values = {"pin_hash": _HASHER.hash(password), "generation": secrets.token_urlsafe(24),
+                  "failures": 0, "retry_after": False}
+        if self:
+            self._internal().write(values)
+            return self
+        return self._internal().create({"account_id": account.id, **values})
 
 
 class Operator(models.Model):
@@ -205,4 +262,26 @@ class IrHttp(models.AbstractModel):
     def session_info(self):
         result = super().session_info()
         result["spx_operator_configured"] = self.env.uid in self.env["spx.audit.account"]._profiles()
+        return result
+
+
+class Users(models.Model):
+    _inherit = "res.users"
+
+    def authenticate(self, credential, user_agent_env):
+        result = super().authenticate(credential, user_agent_env)
+        if (request and user_agent_env and user_agent_env.get("interactive") and
+                request.httprequest.path in ("/web/login", "/web/session/authenticate")):
+            account = self.env["spx.audit.account"]._for_uid(result["uid"])
+            if account:
+                request.session["spx_operator_new_login"] = result["uid"]
+        return result
+
+    def _on_webclient_bootstrap(self):
+        result = super()._on_webclient_bootstrap()
+        if request and request.session.get("spx_operator_new_login") == self.id:
+            # Native authentication (including MFA) and hard session rotation have
+            # finished. Only a back-office page activates the sign-in requirement.
+            request.session["spx_operator_login"] = session_digest(request.session.sid)
+            request.session.pop("spx_operator_new_login", None)
         return result

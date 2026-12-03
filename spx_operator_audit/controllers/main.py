@@ -5,7 +5,7 @@ from odoo.exceptions import AccessError, ValidationError
 from odoo.http import request
 
 from ..models.activity import OperatorRequired
-from ..models.identity import hash_pin, session_digest
+from ..models.identity import hash_pin, login_requires_operator, valid_master_password
 
 
 class TrialComplete(Exception):
@@ -31,16 +31,21 @@ class OperatorController(http.Controller):
         account = self._account()
         if not account:
             return {"configured": False, "enabled": False, "trial": False, "operator": False,
-                    "operators": [], "prompt_on_login": False}
+                    "operators": [], "prompt_on_login": False, "login_required": False,
+                    "has_master": False, "recovery": False, "can_manage": False}
         binding = account._binding(request.session.sid)
         selected = binding.operator_id
         operators = account._operators()
+        recovery = not selected.active and account._in_recovery(request.session)
+        login_required = login_requires_operator(request.session)
+        name = selected.name if selected.active else ("Owner recovery" if recovery else False)
         return {
-            "configured": True, "enabled": account.enabled, "trial": bool(binding) and not account.enabled,
-            "operator": selected.name if selected.active else False,
+            "configured": True, "enabled": account.enabled,
+            "trial": bool(binding) and not (account.enabled or login_required),
+            "operator": name, "recovery": recovery, "has_master": bool(account._master()),
+            "can_manage": request.env.user.has_group("base.group_system"), "login_required": login_required,
             "operators": [{"id": op.id, "name": op.name} for op in operators],
-            "prompt_on_login": bool(operators and not selected.active and
-                request.session.get("spx_operator_prompt_seen") != session_digest(request.session.sid)),
+            "prompt_on_login": bool(login_required and not name),
         }
 
     @http.route("/spx_operator/state", type="jsonrpc", auth="user", methods=["POST"], readonly=True)
@@ -51,9 +56,7 @@ class OperatorController(http.Controller):
     def dismiss_prompt(self, csrf_token=None):
         self._csrf(csrf_token)
         self._account()
-        # Only remember the display preference for this native login. It confers
-        # no operator identity or permission to make a tracked change.
-        request.session["spx_operator_prompt_seen"] = session_digest(request.session.sid)
+        # Older, already-open web clients may still send this request.
         return True
 
     @http.route("/spx_operator/identify", type="jsonrpc", auth="user", methods=["POST"])
@@ -69,6 +72,7 @@ class OperatorController(http.Controller):
             account._bind(request.session.sid, request.env["spx.audit.operator"])
         if not operator or not operator._check_pin(pin):
             return {"error": _("PIN not accepted. After five failed attempts, wait ten minutes.")}
+        request.session.pop("spx_operator_recovery", None)
         account._bind(request.session.sid, operator)
         self._event("sign_in", _("Operator signed in"), "operator", operator)
         return self._state()
@@ -78,14 +82,48 @@ class OperatorController(http.Controller):
         self._csrf(csrf_token)
         account = self._account()
         if account:
+            if account._in_recovery(request.session):
+                self._event("lock", _("Owner recovery ended"), "owner")
+            request.session.pop("spx_operator_recovery", None)
             binding = account._binding(request.session.sid)
             if binding.operator_id:
                 self._event("lock", _("Operator locked"), "operator", binding.operator_id)
-            if end_trial and not account.enabled:
+            if end_trial and not account.enabled and not login_requires_operator(request.session):
                 binding._internal().unlink()
                 account._forget_actor()
             else:
                 account._bind(request.session.sid, request.env["spx.audit.operator"])
+        return self._state()
+
+    @http.route("/spx_operator/recover", type="jsonrpc", auth="user", methods=["POST"])
+    def recover(self, password, csrf_token=None):
+        self._csrf(csrf_token)
+        account = self._account(owner=True)
+        master = account._master() if account else False
+        if not master or not master._check_secret(password, valid_master_password):
+            return {"error": _("Master password not accepted. After five failed attempts, wait ten minutes.")}
+        account._start_recovery(request.session, master)
+        self._event("sign_in", _("Owner recovery started"), "owner")
+        return self._state()
+
+    @http.route("/spx_operator/master_password", type="jsonrpc", auth="user", methods=["POST"])
+    def master_password(self, current, password, csrf_token=None):
+        self._csrf(csrf_token)
+        account = self._account(owner=True)
+        if not account:
+            raise ValidationError(_("Set your owner PIN first."))
+        master = account._master()
+        replacing = bool(master)
+        in_recovery = account._in_recovery(request.session)
+        if master:
+            if not in_recovery and not master._check_secret(current, valid_master_password):
+                return {"error": _("Current master password not accepted.")}
+        elif not account._check_pin(current):
+            return {"error": _("Owner PIN not accepted.")}
+        master = master._set_password(account, password)
+        if in_recovery:
+            account._start_recovery(request.session, master)
+        self._event("manage", _("Master password changed") if replacing else _("Master password set"))
         return self._state()
 
     @http.route("/spx_operator/manage", type="jsonrpc", auth="user", methods=["POST"])
@@ -97,7 +135,7 @@ class OperatorController(http.Controller):
                 raise ValidationError(_("An owner PIN is already set for this account."))
             account = request.env["spx.audit.account"]._setup(request.session.uid, owner_pin)
             self._event("manage", _("Owner PIN set for this account"))
-        elif not account or not account._check_pin(owner_pin):
+        elif not account or not (account._in_recovery(request.session) or account._check_pin(owner_pin)):
             return {"error": _("Owner PIN not accepted. After five failed attempts, wait ten minutes.")}
         elif action == "add":
             operator = account._add_operator(name, new_pin)

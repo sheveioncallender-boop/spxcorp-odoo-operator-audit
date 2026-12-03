@@ -2,6 +2,8 @@ from odoo import _, api, fields, models
 from odoo.exceptions import UserError
 from odoo.http import request
 
+from .identity import login_requires_operator
+
 
 # Login and transport bookkeeping are produced by simply opening a session.
 # All other persistent ORM models are eligible, including models added later.
@@ -126,11 +128,15 @@ class AuditBase(models.AbstractModel):
         # under sudo. The authenticated HTTP session identifies the initiator.
         key = ("spx_operator_audit", profile_id, request.session.sid)
         if key not in self.env.cr.cache:
-            binding = accounts.sudo().browse(profile_id)._binding(request.session.sid)
+            account = accounts.sudo().browse(profile_id)
+            binding = account._binding(request.session.sid)
             operator = binding.operator_id
-            self.env.cr.cache[key] = (bool(binding), operator.name if operator.active else False)
-        trial, name = self.env.cr.cache[key]
-        if not enabled and not trial:
+            self.env.cr.cache[key] = (bool(binding), operator.name if operator.active else False,
+                                      account._in_recovery(request.session))
+        trial, name, recovery = self.env.cr.cache[key]
+        if recovery and not name:
+            return ("owner", "Owner recovery", uid)
+        if not enabled and not trial and not login_requires_operator(request.session):
             return None
         if not name and not require:
             return None

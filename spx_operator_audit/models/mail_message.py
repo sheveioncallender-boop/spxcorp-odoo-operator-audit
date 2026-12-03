@@ -24,7 +24,7 @@ class MailMessage(models.Model):
             # creation events, including those produced by earlier module versions.
             events = self.env["spx.audit.event"].sudo().search_fetch([
                 ("model_name", "=", "mail.message"), ("record_id", "in", documents.ids),
-                ("source", "=", "operator"), ("operation", "=", "create"),
+                ("source", "in", ["operator", "owner"]), ("operation", "=", "create"),
                 ("operator_name", "!=", False), ("user_id", "!=", False),
             ], ["record_id", "user_id", "operator_name"])
             for event in events:

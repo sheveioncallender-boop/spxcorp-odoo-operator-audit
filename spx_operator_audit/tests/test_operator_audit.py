@@ -1,5 +1,7 @@
 import re
+from functools import partial
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from lxml import html
 
@@ -40,6 +42,18 @@ class TestOperatorAudit(HttpCase):
         return self._rpc("/web/dataset/call_kw/res.partner.category/" + method, {
             "model": "res.partner.category", "method": method, "args": args, "kwargs": {},
         })
+
+    def _fresh_login(self):
+        admin = self.env.ref("base.user_admin")
+        admin.password = "shared-login-test-only"
+        self.url_open("/web/session/logout", allow_redirects=False)
+        login = html.fromstring(self.url_open("/web/login").text)
+        token = login.xpath("//input[@name='csrf_token']/@value")[0]
+        response = self.url_open("/web/login", data={
+            "login": admin.login, "password": "shared-login-test-only", "csrf_token": token,
+        }, allow_redirects=False)
+        self.assertIn(response.status_code, (302, 303))
+        self.csrf = re.search(r'csrf_token:\s*"([^"]+)"', self.url_open("/odoo").text).group(1)
 
     def _configure(self):
         self._use(self._browser())
@@ -251,43 +265,41 @@ class TestOperatorAudit(HttpCase):
         self.assertEqual(messages.mapped("spx_operator_name"), ["Previous shift", False, False, False, False])
 
     def test_10_native_login_prompts_again_after_logout(self):
-        admin = self.env.ref("base.user_admin")
-        admin.password = "shared-login-test-only"
         a, b = self._configure()
-        self.assertTrue(self._operator("state")["prompt_on_login"])
-        self.assertTrue(self._operator("dismiss_prompt"))
+        # Installing/upgrading or refreshing a pre-existing session must not
+        # interrupt an employee who is already working.
+        self.url_open("/odoo")
         self.assertFalse(self._operator("state")["prompt_on_login"])
+        self.assertIn("result", self._record("create", [[{"name": "Existing session"}]]))
         self._operator("identify", operator_id=a, pin="87654321")
         self.assertFalse(self._operator("state")["prompt_on_login"])
-        self._operator("manage", action="enable", owner_pin="65432109")
 
-        self.url_open("/web/session/logout", allow_redirects=False)
-        login = html.fromstring(self.url_open("/web/login").text)
-        token = login.xpath("//input[@name='csrf_token']/@value")[0]
-        response = self.url_open("/web/login", data={
-            "login": admin.login, "password": "shared-login-test-only", "csrf_token": token,
-        }, allow_redirects=False)
-        self.assertIn(response.status_code, (302, 303))
-        self.csrf = re.search(r'csrf_token:\s*"([^"]+)"', self.url_open("/odoo").text).group(1)
+        self._fresh_login()
         state = self._operator("state")
         self.assertTrue(state["prompt_on_login"])
+        self.assertTrue(state["login_required"])
+        self.assertFalse(state["enabled"])
         self.assertFalse(state["operator"])
         self.assertEqual({op["id"] for op in state["operators"]}, {a, b})
         self._operator("dismiss_prompt")
+        self.assertTrue(self._operator("state")["prompt_on_login"])
+        self._operator("lock", end_trial=True)
         self.assertIn("error", self._record("create", [[{"name": "Read-only session"}]]))
         identified = self._operator("identify", operator_id=b, pin="12345678")
         self.assertEqual(identified["operator"], "Operator B")
         self.assertFalse(identified["prompt_on_login"])
         self.url_open("/odoo")
         self.assertEqual(self._operator("state")["operator"], "Operator B")
+        self.assertTrue(self._record("create", [[{"name": "First signed-in change"}]])["result"])
+        self.assertTrue(self._record("create", [[{"name": "Second signed-in change"}]])["result"])
 
     def test_11_login_picker_on_desktop_and_phone(self):
         self._configure()
+        # HttpCase's synthetic browser authentication skips native web login.
+        # Supply its post-authentication marker; test_10 exercises the real form.
+        browser_login = partial(self.authenticate, session_extra={"spx_operator_new_login": self.env.ref("base.user_admin").id})
         for size in ("1280x800", "390x844"):
-            with self.subTest(viewport=size):
-                if size == "390x844":
-                    self._use(self._browser())
-                    self._operator("manage", action="enable", owner_pin="65432109")
+            with self.subTest(viewport=size), patch.object(self, "authenticate", browser_login):
                 self.browser_size = size
                 self.browser_js("/odoo", """
                     const form = document.getElementById('spx_operator_identify');
@@ -317,3 +329,149 @@ class TestOperatorAudit(HttpCase):
                     pin.dispatchEvent(new Event('input', { bubbles: true }));
                     form.requestSubmit();
                 """, ready="!!document.getElementById('spx_operator_identify')", login="admin")
+
+    def test_12_master_password_recovery_rotation_and_audit(self):
+        a, _ = self._configure()
+        first = self.session, self.csrf
+        new = "isolated test passphrase one"
+        rotated = "isolated test passphrase two"
+        self.assertFalse(self._operator("state")["has_master"])
+        self.assertIn("error", self._operator("master_password", current="111111", password=new))
+        self.assertTrue(self._operator("master_password", current="65432109", password=new)["has_master"])
+        self.assertIn("error", self._operator("recover", password="incorrect test phrase"))
+        self.assertEqual(self._operator("recover", password=new)["operator"], "Owner recovery")
+        rid = self._record("create", [[{"name": "Owner recovery test change"}]])["result"][0]
+        event = self.env["spx.audit.event"].sudo().search([("model_name", "=", "res.partner.category"), ("record_id", "=", rid)])
+        self.assertEqual((event.source, event.operator_name), ("owner", "Owner recovery"))
+        self.assertNotIn("error", self._operator("manage", action="reset", owner_pin="", operator_id=a, new_pin="888999"))
+        self.assertNotIn("error", self._operator("manage", action="owner_pin", owner_pin="", new_pin="112233"))
+        second = self._browser()
+        self._use(second)
+        self.assertFalse(self._operator("state")["recovery"])
+        self.assertIn("error", self._operator("master_password", current="112233", password=rotated))
+        self.assertTrue(self._operator("master_password", current=new, password=rotated)["has_master"])
+        self._use(first)
+        self.assertFalse(self._operator("state")["recovery"])
+        self.assertIn("error", self._operator("manage", action="list", owner_pin=""))
+        self.assertIn("error", self._operator("recover", password=new))
+        self.assertTrue(self._operator("recover", password=rotated)["recovery"])
+        self._operator("lock")
+        self.assertFalse(self._operator("state")["recovery"])
+        self.assertEqual(self._operator("identify", operator_id=a, pin="888999")["operator"], "Operator A")
+
+    def test_13_master_password_throttling_and_private_storage(self):
+        self._configure()
+        password = "disposable test passphrase"
+        self._operator("master_password", current="65432109", password=password)
+        for _ in range(5):
+            self.assertIn("error", self._operator("recover", password="incorrect test password"))
+        self.assertIn("error", self._operator("recover", password=password))
+        master = self.env["spx.audit.recovery"].sudo().search([])
+        self.assertNotEqual(master.pin_hash, password)
+        self.assertGreater(master.retry_after, fields.Datetime.now())
+        self.assertIn("error", self._rpc("/spx_operator/recover", {"password": password}))
+        self.assertIn("error", self._rpc("/web/dataset/call_kw", {
+            "model": "spx.audit.recovery", "method": "search_read", "args": [[]], "kwargs": {"fields": ["pin_hash", "generation"]},
+        }))
+
+    def test_14_staff_forms_and_master_password_on_phone(self):
+        self._configure()
+        self.browser_size = "390x844"
+        action = self.env.ref("spx_operator_audit.action_staff")
+        self.browser_js(f"/odoo/action-{action.id}", """
+            (async () => {
+                const find = (selector) => document.querySelector(selector);
+                const until = async (condition) => {
+                    while (!condition()) { await new Promise(requestAnimationFrame); }
+                };
+                const fill = (selector, value) => {
+                    const input = find(selector);
+                    input.value = value;
+                    input.dispatchEvent(new Event(input.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+                };
+                const section = (name) => [...document.querySelectorAll('nav[aria-label="Operator management"] button')]
+                    .find(button => button.textContent.trim() === name).click();
+                const submit = () => find('.card form, form.card').requestSubmit();
+                fill('#spx_staff_name', 'Layout operator');
+                fill('#spx_new_pin', '675432');
+                fill('#spx_confirm_pin', '600000');
+                fill('#spx_owner_authorize', '65432109');
+                submit();
+                await until(() => find('[role="alert"]')?.textContent.includes('match'));
+                if (!find('#spx_staff_name').value || !find('#spx_new_pin').value) {
+                    throw Error('A confirmation mismatch erased the current form');
+                }
+                fill('#spx_confirm_pin', '675432');
+                submit();
+                await until(() => find('[role="status"]')?.textContent.includes('Layout operator'));
+                section('Change operator PIN');
+                await until(() => find('#spx_reset_staff'));
+                const operator = [...find('#spx_reset_staff').options].find(option => option.text === 'Layout operator');
+                fill('#spx_reset_staff', operator.value);
+                fill('#spx_new_pin', '456789');
+                fill('#spx_confirm_pin', '456789');
+                fill('#spx_owner_authorize', '65432109');
+                submit();
+                await until(() => find('[role="status"]')?.textContent.includes('PIN changed'));
+                section('Recovery');
+                await until(() => find('#spx_master_new'));
+                for (const field of document.querySelectorAll('.card input')) {
+                    const bounds = field.getBoundingClientRect();
+                    if (bounds.left < 0 || bounds.right > innerWidth + 1 || field.type !== 'password') {
+                        throw Error('Recovery fields must be masked and fit on the phone');
+                    }
+                }
+                fill('#spx_master_current', '65432109');
+                fill('#spx_master_new', 'temporary layout test password');
+                fill('#spx_master_confirm', 'temporary layout test password');
+                submit();
+                await until(() => find('[role="status"]')?.textContent.includes('Master password saved'));
+                console.log('test successful');
+            })();
+        """, ready="!!document.getElementById('spx_staff_name')", login="admin")
+
+    def test_15_recovery_from_login_picker(self):
+        self._configure()
+        self._operator("master_password", current="65432109", password="temporary browser test password")
+        browser_login = partial(self.authenticate, session_extra={"spx_operator_new_login": self.env.ref("base.user_admin").id})
+        with patch.object(self, "authenticate", browser_login):
+            self.browser_js("/odoo", """
+                (async () => {
+                    const popup = document.getElementById('spx_operator_identify').closest('[role="dialog"]');
+                    const waitFor = async (condition, message) => {
+                        const deadline = performance.now() + 8000;
+                        while (!condition() && performance.now() < deadline) {
+                            await new Promise(resolve => setTimeout(resolve, 30));
+                        }
+                        if (!condition()) {
+                            throw Error(message + ': ' + popup.innerText);
+                        }
+                    };
+                    if (!popup.querySelector('a[href="/web/session/logout"]') || popup.querySelector('.btn-close')) {
+                        throw Error('A fresh login must offer identification or sign-out');
+                    }
+                    [...popup.querySelectorAll('button')].find(b => b.textContent.trim() === 'Use master password').click();
+                    await waitFor(() => popup.querySelector('#spx_recovery_password'), 'Cannot open owner recovery');
+                    const password = popup.querySelector('#spx_recovery_password');
+                    password.value = 'temporary browser test password';
+                    password.dispatchEvent(new Event('input', { bubbles: true }));
+                    popup.querySelector('form').requestSubmit();
+                    await waitFor(() => !popup.isConnected, 'Recovery dialog did not finish');
+                    await waitFor(() => document.querySelector('[aria-label="Choose or switch staff operator"]')
+                        ?.textContent.includes('Owner recovery'), 'Missing recovery attribution');
+                    console.log('test successful');
+                })();
+            """, ready="!!document.getElementById('spx_operator_identify')", login="admin")
+
+    def test_16_recover_with_no_active_operators(self):
+        self._use(self._browser())
+        self._operator("manage", action="setup", owner_pin="65432109")
+        self._operator("master_password", current="65432109", password="temporary recovery test password")
+        self._fresh_login()
+        state = self._operator("state")
+        self.assertTrue(state["prompt_on_login"])
+        self.assertEqual(state["operators"], [])
+        self.assertIn("error", self._record("create", [[{"name": "No active operator"}]]))
+        self.assertTrue(self._operator("recover", password="temporary recovery test password")["recovery"])
+        result = self._operator("manage", action="add", owner_pin="", name="New staff", new_pin="123456")
+        self.assertEqual([op["name"] for op in result["operators"]], ["New staff"])
