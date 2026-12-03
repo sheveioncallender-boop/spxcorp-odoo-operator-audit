@@ -2,6 +2,7 @@ import re
 from types import SimpleNamespace
 
 from odoo import fields
+from odoo.addons.mail.tools.discuss import Store
 from odoo.exceptions import AccessError
 from odoo.tests import HttpCase, tagged
 from odoo.tests.common import HOST
@@ -189,3 +190,60 @@ class TestOperatorAudit(HttpCase):
         record_id = self._rpc("/web/dataset/call_kw", params)["result"][0]
         event = self.env["spx.audit.event"].sudo().search([("model_name", "=", custom.model), ("record_id", "=", record_id)])
         self.assertEqual((event.operator_name, event.operation), ("Operator A", "create"))
+
+    def test_08_chatter_keeps_the_operator_for_each_message(self):
+        admin = self.env.ref("base.user_admin")
+        contact = self.env["res.partner"].with_user(admin).create({"name": "Chatter shift test"})
+        original = contact.message_post(body="Before staff identification", subtype_xmlid="mail.mt_note")
+        a, b = self._configure()
+        self._operator("identify", operator_id=a, pin="87654321")
+        result = self._rpc("/web/dataset/call_kw", {
+            "model": "res.partner", "method": "write", "args": [[contact.id], {"name": "Updated by first shift"}],
+            "kwargs": {},
+        })
+        self.assertTrue(result.get("result"), result.get("error"))
+        tracked = self.env["mail.message"].search([
+            ("model", "=", contact._name), ("res_id", "=", contact.id), ("tracking_value_ids", "!=", False),
+        ])
+        self.assertEqual(len(tracked), 1)
+
+        self._operator("identify", operator_id=b, pin="12345678")
+        posted = self._rpc("/mail/message/post", {
+            "thread_model": contact._name, "thread_id": contact.id,
+            "post_data": {"body": "Second shift note", "subtype_xmlid": "mail.mt_note"},
+        })
+        self.assertNotIn("error", posted, posted.get("error"))
+        note = self.env["mail.message"].browse(posted["result"]["message_id"])
+        immediate = {m["id"]: m for m in posted["result"]["store_data"]["mail.message"]}
+        self.assertEqual(immediate[note.id]["spx_operator_name"], "Operator B")
+
+        self._operator("lock", end_trial=True)
+        result = self._rpc("/mail/thread/messages", {"thread_model": contact._name, "thread_id": contact.id})
+        self.assertNotIn("error", result, result.get("error"))
+        history = {m["id"]: m for m in result["result"]["data"]["mail.message"]}
+        self.assertEqual(history[tracked.id]["spx_operator_name"], "Operator A")
+        self.assertEqual(history[note.id]["spx_operator_name"], "Operator B")
+        self.assertFalse(history[original.id]["spx_operator_name"])
+        self.assertEqual((tracked | note).mapped("author_id"), admin.partner_id)
+        public_store = Store(bus_channel=self.env.ref("base.public_user")).add(note.sudo()).get_result()
+        self.assertNotIn("spx_operator_name", public_store["mail.message"][0])
+
+    def test_09_history_requires_matching_creation_and_author(self):
+        admin = self.env.ref("base.user_admin")
+        contact = self.env["res.partner"].create({"name": "History evidence test"})
+        messages = self.env["mail.message"].create([
+            {"model": contact._name, "res_id": contact.id, "message_type": kind, "author_id": partner.id}
+            for kind, partner in [("notification", admin.partner_id), ("comment", admin.partner_id),
+                                  ("comment", contact), ("email", admin.partner_id), ("comment", admin.partner_id)]
+        ])
+        dated, edited, other_author, incoming, ambiguous = messages
+        evidence = self.env["spx.audit.event"]._internal()
+        for msg, operation, operator in [
+            (dated, "create", "Previous shift"), (edited, "write", "Previous shift"),
+            (other_author, "create", "Previous shift"), (incoming, "create", "Previous shift"),
+            (ambiguous, "create", "First shift"), (ambiguous, "create", "Another shift"),
+        ]:
+            evidence.create({"source": "operator", "operation": operation, "model_name": "mail.message",
+                             "record_id": msg.id, "record_name": "History test", "user_id": admin.id,
+                             "operator_name": operator})
+        self.assertEqual(messages.mapped("spx_operator_name"), ["Previous shift", False, False, False, False])

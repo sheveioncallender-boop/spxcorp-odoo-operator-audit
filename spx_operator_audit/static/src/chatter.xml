@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-inherit="mail.Message" t-inherit-mode="extension">
+        <xpath expr="//span[strong[@t-esc='message.authorName']]" position="attributes">
+            <attribute name="t-if">message.authorName and shouldDisplayAuthorName and !(env.inChatter and message.spx_operator_name)</attribute>
+        </xpath>
+        <xpath expr="//span[strong[@t-esc='message.authorName']]" position="before">
+            <span t-if="env.inChatter and message.spx_operator_name and shouldDisplayAuthorName"
+                  class="o-spx-OperatorAuthor smaller" t-attf-title="Signed in as {{ message.authorName }}">
+                <strong class="me-1 o-fw-600" t-esc="message.spx_operator_name"/>
+            </span>
+        </xpath>
+    </t>
+</templates>

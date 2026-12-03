@@ -4,7 +4,7 @@ Identify the person working through a shared internal Odoo account. Staff use th
 
 ## Set up the shared account
 
-1. Add this repository to the instance's add-ons path. Update the Apps list and activate **Spxcorp Operator Audit**. The technical name is `spx_operator_audit`. It depends on the standard Web module.
+1. Add this repository to the instance's add-ons path. Update the Apps list and activate **Spxcorp Operator Audit**. The technical name is `spx_operator_audit`. It depends on the standard Web and Discuss (Mail) modules.
 2. Sign in to the shared account with Settings access and open **Operator Audit → Staff Operators**. Before setting the owner PIN, **Run installation check** verifies two temporary identities against real Odoo contact tags and a temporary system parameter in a transaction that rolls back.
 3. Set a private **owner PIN** of 6 to 12 digits. The first Settings administrator to perform setup for this Odoo account establishes its owner PIN. Keep it in the owner's password manager.
 4. Choose **Add operator**, enter the person's name, assign a personal PIN and authorize the change with the owner PIN. Repeat for each person.
@@ -16,6 +16,8 @@ Identify the person working through a shared internal Odoo account. Staff use th
 The top bar displays the active operator. Select it to hand over a shared device. Opening the switch locks the previous identity immediately. After signing in, retry a change that prompted for a PIN. Browser tabs sharing the same Odoo session share one operator. Different browsers and devices can work simultaneously under different names. Logging out of Odoo ends the association with that browser login.
 
 **Operator Audit → Activity Log** shows the time, operator, Odoo account, action and record. Open an entry for the record ID, submitted field names and relevant workflow state. Filter by staff actions or automated activity. Native Created by and Last Updated by continue to identify the Odoo account.
+
+On an internal record's chatter, tracked changes and notes show the operator who made them. Hover over the name to see the Odoo account. This also works for earlier messages whose creation was recorded under an operator. Entries without a matching operator event display their original Odoo author. Email delivery and recipients use the original message author.
 
 ## Back-office coverage
 
@@ -45,4 +47,4 @@ Pausing enforcement releases staff sessions and preserves history. Uninstalling 
 
 ## Regression tests
 
-Run on a disposable Odoo 19 database with HTTP enabled. Use `odoo-bin -d TEST_DATABASE -i spx_operator_audit --test-tags /spx_operator_audit --stop-after-init`. The suite covers separate sessions, operator switching, PIN revocation, rejected writes, owner controls, integration classification, Settings, form buttons, newly defined custom models and transaction rollback.
+Run on a disposable Odoo 19 database with HTTP enabled. Use `odoo-bin -d TEST_DATABASE -i spx_operator_audit --test-tags /spx_operator_audit --stop-after-init`. The suite covers separate sessions, operator switching, PIN revocation, rejected writes, owner controls, integration classification, Settings, form buttons, newly defined custom models, transaction rollback and operator attribution in record chatter.
