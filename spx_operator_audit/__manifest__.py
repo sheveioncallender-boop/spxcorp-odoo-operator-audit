@@ -1,6 +1,6 @@
 {
     "name": "Spxcorp Operator Audit",
-    "version": "19.0.1.3.0",
+    "version": "19.0.1.4.0",
     "summary": "Identify staff working through a shared Odoo account",
     "author": "Spxcorp Limited",
     "license": "LGPL-3",

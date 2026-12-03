@@ -1,3 +1,5 @@
+from ipaddress import ip_address
+
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
 from odoo.http import request
@@ -54,6 +56,9 @@ class Activity(models.Model):
     source = fields.Selection(SOURCE, required=True, index=True)
     operation = fields.Selection(EVENT, required=True, index=True)
     operator_name = fields.Char(index=True)
+    ip_address = fields.Char(string="IP Address", readonly=True, copy=False, prefetch=False,
+                             index="btree_not_null",
+                             help="Connection address received by Odoo when this staff activity occurred.")
     user_id = fields.Many2one("res.users", string="Odoo account", ondelete="set null", index=True)
     company_id = fields.Many2one("res.company", ondelete="set null", index=True)
     model_name = fields.Char(string="Model", index=True)
@@ -65,12 +70,37 @@ class Activity(models.Model):
     method_name = fields.Char(string="Action method")
     pos_cashier = fields.Char(string="Native POS cashier")
 
+    @api.model_create_multi
+    def create(self, vals_list):
+        # Old views and writers must keep working between a code rollout and
+        # the database upgrade that adds this optional column.
+        if request and request.db == self.env.cr.dbname and self.env["ir.model.fields"]._get(self._name, "ip_address"):
+            address = connection_ip(request.httprequest.remote_addr)
+            if address:
+                staff_sources = {"owner", "operator"}
+                if (any(vals.get("source") == "pos" for vals in vals_list) and request.session.uid
+                        and request.httprequest.path.startswith(("/pos/", "/web/dataset/"))
+                        and request.env.user._is_internal()):
+                    staff_sources.add("pos")
+                vals_list = [dict(vals, ip_address=address) if vals.get("source") in staff_sources else vals
+                             for vals in vals_list]
+        return super().create(vals_list)
+
     def _context_event(self, operation, name, source, operator=None):
         self._internal().create({
             "operation": operation, "record_name": name, "source": source,
             "user_id": self.env.uid, "company_id": self.env.company.id,
             "operator_name": operator.name if operator else False,
         })
+
+
+def connection_ip(remote_addr):
+    # Odoo has already applied its configured reverse proxy policy to this
+    # address. Only a validated IP literal belongs in an activity entry.
+    try:
+        return str(ip_address(remote_addr)).partition("%")[0]
+    except ValueError:
+        return False
 
 
 def request_source(req):

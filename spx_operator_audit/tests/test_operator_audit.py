@@ -11,7 +11,7 @@ from odoo.exceptions import AccessError
 from odoo.tests import HttpCase, tagged
 from odoo.tests.common import HOST
 
-from ..models.activity import request_source
+from ..models.activity import connection_ip, request_source
 from ..models.identity import session_digest
 
 
@@ -153,6 +153,7 @@ class TestOperatorAudit(HttpCase):
         event = self.env["spx.audit.event"].sudo().search([("model_name", "=", tag._name), ("record_id", "=", tag.id)])
         self.assertEqual(event.source, "background")
         self.assertFalse(event.operator_name)
+        self.assertFalse(event.ip_address)
         with self.assertRaises(RuntimeError), self.env.cr.savepoint():
             tag.write({"name": "Rolled back"})
             raise RuntimeError("Rollback test")
@@ -475,3 +476,54 @@ class TestOperatorAudit(HttpCase):
         self.assertTrue(self._operator("recover", password="temporary recovery test password")["recovery"])
         result = self._operator("manage", action="add", owner_pin="", name="New staff", new_pin="123456")
         self.assertEqual([op["name"] for op in result["operators"]], ["New staff"])
+
+    def test_17_ip_on_staff_sign_in_changes_actions_and_recovery(self):
+        first, _ = self._configure()
+        events = self.env["spx.audit.event"].sudo()
+        self._operator("identify", operator_id=first, pin="87654321")
+        tag = self._record("create", [[{"name": "IP audit test"}]])["result"][0]
+        self._rpc("/web/dataset/call_button", {
+            "model": "res.partner.category", "method": "action_archive", "args": [[tag]], "kwargs": {},
+        })
+        self._operator("master_password", current="65432109", password="isolated IP audit test password")
+        self._operator("recover", password="isolated IP audit test password")
+        self.assertIn("result", self._record("write", [[tag], {"name": "Owner IP audit test"}]))
+        for source, operation, operator, record in (
+            ("operator", "sign_in", "Operator A", "Operator signed in"),
+            ("operator", "create", "Operator A", "IP audit test"),
+            ("operator", "button", "Operator A", None),
+            ("owner", "manage", False, "Master password set"),
+            ("owner", "sign_in", False, "Owner recovery started"),
+            ("owner", "write", "Owner recovery", "Owner IP audit test"),
+        ):
+            domain = [("source", "=", source), ("operation", "=", operation), ("operator_name", "=", operator)]
+            domain += [("record_name", "=", record)] if record else [("record_id", "=", tag)]
+            event = events.search(domain, limit=1)
+            self.assertTrue(event, (source, operation))
+            self.assertEqual(event.ip_address, HOST)
+
+    def test_18_ip_is_request_specific_and_scoped_to_staff(self):
+        self.assertEqual(connection_ip("2001:db8:0:0:0:0:0:19"), "2001:db8::19")
+        for invalid in (None, "", "unknown", "198.51.100.1, 192.0.2.4", "192.0.2.1:8080"):
+            self.assertFalse(connection_ip(invalid))
+        events = self.env["spx.audit.event"]._internal()
+        earlier = events.create({"source": "operator", "operation": "write", "record_name": "Earlier event"})
+        req = SimpleNamespace(db=self.env.cr.dbname, env=self.env, session=SimpleNamespace(uid=self.env.uid),
+                              httprequest=SimpleNamespace(remote_addr="2001:db8::19", path="/web/dataset/call_kw"))
+        with patch("odoo.addons.spx_operator_audit.models.activity.request", req):
+            def record(source):
+                return events.create({"source": source, "operation": "write", "record_name": "Request IP test"})
+
+            self.assertEqual(record("pos").ip_address, "2001:db8::19")
+            original = record("operator")
+            req.httprequest.remote_addr = "192.0.2.24"
+            self.assertEqual(record("operator").ip_address, "192.0.2.24")
+            self.assertEqual(original.ip_address, "2001:db8::19")
+            for source in ("background", "woocommerce", "website", "api", "service"):
+                self.assertFalse(record(source).ip_address)
+            req.httprequest.path = "/pos-self-order/"
+            self.assertFalse(record("pos").ip_address)
+            req.httprequest.path = "/pos/ui"
+            req.session.uid = None
+            self.assertFalse(record("pos").ip_address)
+        self.assertFalse(earlier.ip_address)
